@@ -1,6 +1,8 @@
 import { record, id, integer, fail, digest } from '../contract.js';
 import * as plots from '../registry/plots.js';
 import { CHANNELS } from '../registry/schedule.js';
+import { loadRefs } from '../corrections/service.js';
+import { channelSummary, usableCount } from './settlement.js';
 
 export function scope(db, raw) {
   record(raw, ['plot', 'starts', 'ends']);
@@ -17,23 +19,14 @@ function units(db, cut) {
   `).all(cut.plot, cut.ends, cut.starts);
 }
 
-function summarizeChannel(records, channel, reasons) {
-  const selected = records.filter(one => one.channel === channel);
-  const valid = selected.filter(one => one.quality === 'ok');
-  const counts = valid.map(one => one.amount);
-  return { channel, accepted: selected.length, valid: valid.length, uncertain: selected.length - valid.length,
-    value: reasons.length || !valid.length ? null : {
-      min: Math.min(...counts), max: Math.max(...counts), sum: counts.reduce((a, b) => a + b, 0),
-      count: counts.length
-    }, reasons };
-}
-
 export function sourceCoverage(db, entry, cut) {
   const channels = JSON.parse(entry.channels);
   const selected = db.prepare(`
     SELECT o.* FROM observations o WHERE assignment=? AND stamp>=? AND stamp<?
       ORDER BY seq,channel
   `).all(entry.code, cut.starts, cut.ends);
+  const correctionRefs = loadRefs(db, entry.code)
+    .filter(ref => ref.stamp >= cut.starts && ref.stamp < cut.ends);
   const unresolved = db.prepare('SELECT number,seq,reason,state FROM anomalies WHERE assignment=? ORDER BY number')
     .all(entry.code);
   const missing = entry.expected - entry.high;
@@ -46,13 +39,16 @@ export function sourceCoverage(db, entry, cut) {
   }
   if (entry.status === 'open') reasons.push('not-sealed');
   for (const channel of channels) {
-    if (selected.filter(one => one.channel === channel && one.quality === 'ok').length !== entry.expected) reasons.push('unusable-' + channel);
+    if (usableCount(selected, channel, correctionRefs) !== entry.expected) {
+      reasons.push('unusable-' + channel);
+    }
   }
   const evidence = db.prepare("SELECT seq,checksum FROM packets WHERE assignment=? AND state='accepted' ORDER BY seq")
     .all(entry.code);
   return { assignment: entry.code, source: entry.source, epoch: entry.epoch, expected: entry.expected,
     accepted: entry.high, state: entry.status, bounds: { starts: entry.starts, ends: entry.ends }, reasons,
-    channels: channels.map(channel => summarizeChannel(selected, channel, reasons)),
+    channels: channels.map(channel => channelSummary({ channel, material: selected, refs: correctionRefs, reasons })),
+    correctionEvidence: correctionRefs,
     evidence, anomalies: unresolved.map(one => ({ ...one })) };
 }
 
@@ -69,7 +65,8 @@ export function collect(db, cut) {
     } : null };
   });
   const state = assignments.length && assignments.every(one => !one.reasons.length) ? 'complete' : 'incomplete';
-  return { format: 1, scope: cut, state, assignments, metrics };
+  const corrections = assignments.flatMap(entry => entry.correctionEvidence);
+  return { format: 1, scope: cut, state, assignments, metrics, corrections };
 }
 
 export function preview(db, raw) {

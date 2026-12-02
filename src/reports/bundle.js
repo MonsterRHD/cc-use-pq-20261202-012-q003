@@ -21,8 +21,16 @@ export function prepare(db,raw,journal) {
       return {seq:frame.seq,checksum:frame.checksum,receipt:signed?{value:JSON.parse(signed.payload),proof:signed.proof}:null};
     })
   }));
+  const corrections=(summary.corrections ?? []).map(ref=>{
+    const signed=db.prepare(`
+      SELECT payload,proof FROM correction_receipts WHERE correction=? AND checksum=?
+      ORDER BY number LIMIT 1
+    `).get(ref.number,ref.checksum);
+    if (!signed) fail('integrity','报告引用的更正回执缺失');
+    return { ...ref, receipt:{value:JSON.parse(signed.payload),proof:signed.proof} };
+  });
   const value={format:1,kind:'report-bundle',number,revision:row.revision,issued:row.created,summary,
-    checksum:row.checksum,entries};
+    checksum:row.checksum,entries,corrections};
   return receipt(journal.secret,value);
 }
 
@@ -58,9 +66,37 @@ function verifyEntry(publicKey,entry,expected) {
   return {assignment:entry.assignment,accepted:entry.accepted,independentReceipts:confirmed};
 }
 
+function validateCorrection(publicKey, ref, summary) {
+  record(ref, ['number','assignment','seq','channel','checksum','amount','version','receipt'],
+    ['defect','stamp','versionId','receiptNumber','received']);
+  integer(ref.number,'更正号',1);
+  id(ref.assignment);
+  integer(ref.seq,'帧序号',1,180);
+  integer(ref.amount,'更正读数',0,1000);
+  integer(ref.version,'版本序号',1);
+  hashValue(ref.checksum);
+  if (ref.receipt===null || typeof ref.receipt==='undefined') return false;
+  if (!verifyReceipt(publicKey,ref.receipt)) fail('bundle','更正回执签章不符');
+  const actual=ref.receipt.value;
+  record(actual, ['format','kind','correction','versionId','version','assignment','seq','channel',
+    'checksum','state','duplicate','at']);
+  if (actual.kind!=='correction-receipt' || actual.format!==1 ||
+      actual.correction!==ref.number || actual.version!==ref.version ||
+      actual.assignment!==ref.assignment || actual.seq!==ref.seq || actual.channel!==ref.channel ||
+      actual.checksum!==ref.checksum || actual.state!=='received') {
+    fail('bundle','更正回执与报告引用不相符');
+  }
+  const cited=(summary.corrections ?? []).find(one=>
+    one.number===ref.number && one.checksum===ref.checksum && one.seq===ref.seq &&
+    one.channel===ref.channel && one.amount===ref.amount);
+  if (!cited) fail('bundle','更正证据不在新报告依据中');
+  return true;
+}
+
 export function verifyBundle(publicKey,raw) {
   if (!verifyReceipt(publicKey,raw)) return {valid:false,reason:'signature'};
-  const value=record(raw.value,['format','kind','number','revision','issued','summary','checksum','entries']);
+  const value=record(raw.value,['format','kind','number','revision','issued','summary','checksum','entries'],
+    ['corrections']);
   integer(value.format,'格式',1,1);
   integer(value.number,'报告号',1);
   integer(value.revision,'修订',1);
@@ -68,10 +104,18 @@ export function verifyBundle(publicKey,raw) {
   if (value.kind!=='report-bundle'||digest(value.summary)!==value.checksum) return {valid:false,reason:'report'};
   if (!Array.isArray(value.entries)||!Array.isArray(value.summary.assignments)||
       value.entries.length!==value.summary.assignments.length) return {valid:false,reason:'scope'};
+  const correctionRefs=Array.isArray(value.corrections)?value.corrections:[];
+  if (correctionRefs.length!==(value.summary.corrections ?? []).length) return {valid:false,reason:'correction-scope'};
   try {
     const groups=value.entries.map((entry,index)=>verifyEntry(publicKey,entry,value.summary.assignments[index]));
+    let independentCorrectionReceipts=0;
+    for (const ref of correctionRefs) {
+      if (validateCorrection(publicKey,ref,value.summary)) independentCorrectionReceipts++;
+    }
     return {valid:true,number:value.number,checksum:value.checksum,groups,independentReceiptCount:
-      groups.reduce((n,group)=>n+group.independentReceipts,0), currentStatus:'unknown-offline'};
+      groups.reduce((n,group)=>n+group.independentReceipts,0),
+      independentCorrectionReceiptCount:independentCorrectionReceipts,
+      currentStatus:'unknown-offline'};
   } catch {
     return {valid:false,reason:'binding'};
   }

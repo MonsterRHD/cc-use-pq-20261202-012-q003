@@ -1,3 +1,5 @@
+export const SCHEMA_VERSION = 1202;
+
 export const schema = `
 CREATE TABLE settings (name TEXT PRIMARY KEY, value INTEGER NOT NULL);
 INSERT INTO settings VALUES ('clock',0);
@@ -53,6 +55,30 @@ CREATE TABLE reports (
   ends INTEGER NOT NULL, revision INTEGER NOT NULL, summary TEXT NOT NULL, checksum TEXT NOT NULL,
   created INTEGER NOT NULL, status TEXT NOT NULL, prior INTEGER REFERENCES reports(number)
 );
+CREATE TABLE corrections (
+  number INTEGER PRIMARY KEY, assignment TEXT NOT NULL REFERENCES assignments(code),
+  seq INTEGER NOT NULL, channel TEXT NOT NULL, defect TEXT NOT NULL, basis TEXT NOT NULL,
+  reason TEXT NOT NULL, opened INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'requested',
+  deadline INTEGER, review_note TEXT, reviewed INTEGER
+);
+CREATE TABLE correction_claims (
+  correction INTEGER NOT NULL REFERENCES corrections(number),
+  source TEXT NOT NULL, epoch INTEGER NOT NULL, at INTEGER NOT NULL,
+  payload TEXT NOT NULL, proof TEXT NOT NULL,
+  PRIMARY KEY(correction,source,epoch)
+);
+CREATE TABLE correction_versions (
+  id INTEGER PRIMARY KEY, correction INTEGER NOT NULL REFERENCES corrections(number),
+  checksum TEXT NOT NULL UNIQUE, payload TEXT NOT NULL, envelope TEXT NOT NULL, proof TEXT NOT NULL,
+  received INTEGER NOT NULL, seq INTEGER NOT NULL, channel TEXT NOT NULL,
+  stamp INTEGER NOT NULL, amount INTEGER NOT NULL
+);
+CREATE TABLE correction_receipts (
+  number INTEGER PRIMARY KEY, correction INTEGER NOT NULL REFERENCES corrections(number),
+  version_id INTEGER NOT NULL REFERENCES correction_versions(id),
+  checksum TEXT NOT NULL, payload TEXT NOT NULL, proof TEXT NOT NULL, at INTEGER NOT NULL,
+  UNIQUE(correction,checksum,payload)
+);
 CREATE TABLE journal (
   number INTEGER PRIMARY KEY, at INTEGER NOT NULL, kind TEXT NOT NULL, subject TEXT NOT NULL,
   details TEXT NOT NULL, previous TEXT NOT NULL, signature TEXT NOT NULL
@@ -64,4 +90,8 @@ CREATE INDEX source_epoch ON assignments(source,epoch,starts);
 CREATE INDEX observation_time ON observations(assignment,stamp);
 CREATE INDEX report_plot ON reports(plot,starts,ends,revision);
 CREATE INDEX anomaly_state ON anomalies(state,number);
+CREATE INDEX correction_item ON corrections(assignment,seq,channel);
+CREATE INDEX correction_state ON corrections(state,number);
+CREATE INDEX correction_version_case ON correction_versions(correction,id);
+CREATE INDEX correction_receipt_case ON correction_receipts(correction,number);
 `;

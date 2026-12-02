@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { inspect } from './integrity.js';
 import { record, integer, hashValue, sign, matches, fail, canonical } from '../contract.js';
 import { readPrivate } from './files.js';
+import { SCHEMA_VERSION } from './schema.js';
 
 function identity(info) {
   return [info.dev,info.ino,info.size,info.mtimeMs].join('/');
@@ -18,7 +19,7 @@ function copyState(path,journal) {
   const db=new DatabaseSync(target,{readOnly:true});
   try {
     db.exec('PRAGMA trusted_schema=OFF');
-    if (db.prepare('PRAGMA user_version').get().user_version!==1201) fail('archive','备份版本不符');
+    if (db.prepare('PRAGMA user_version').get().user_version!==SCHEMA_VERSION) fail('archive','备份版本不符');
     const checked=inspect(db,journal);
     const after=lstatSync(target);
     if (identity(before)!==identity(after)) fail('archive','检查过程中快照改变');

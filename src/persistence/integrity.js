@@ -3,6 +3,7 @@ import { ZERO } from './journal.js';
 import * as reconstruction from './reconstruct.js';
 import * as receipts from '../reports/receipts.js';
 import * as wire from '../ingest/wire.js';
+import { auditCorrections, reportCorrectionFindings } from '../corrections/integrity.js';
 
 function issue(group, code, reason) {
   return { group, code, reason };
@@ -138,7 +139,7 @@ function anomalyEvidence(db, events) {
   return findings;
 }
 
-function reports(db, events) {
+function reports(db, events, journal) {
   const result = [];
   for (const row of db.prepare('SELECT * FROM reports').all()) {
     const history = events.get(String(row.number)) ?? [];
@@ -164,6 +165,7 @@ function reports(db, events) {
     if (closed && row.status !== 'withdrawn' || !closed && row.status !== (successor ? 'superseded' : 'published')) {
       result.push(issue('report', String(row.number), 'status'));
     }
+    result.push(...reportCorrectionFindings(db, row, journal));
   }
   return result;
 }
@@ -181,12 +183,15 @@ export function inspect(db, journal) {
       for (const row of db.prepare('SELECT * FROM lanes').all()) {
         findings.push(...stream(db, row, events.get(row.assignment) ?? []));
       }
-      findings.push(...anomalyEvidence(db, events), ...reports(db, events), ...reconstruction.compare(db,events), ...receipts.audit(db,events,journal));
+      findings.push(...anomalyEvidence(db, events), ...reports(db, events, journal),
+        ...auditCorrections(db, events, journal), ...reconstruction.compare(db,events),
+        ...receipts.audit(db,events,journal));
     } catch {
       findings.push(issue('storage', 'internal', 'malformed'));
     }
   }
-  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies','reports','receipts']
+  const counts = Object.fromEntries(['plots','sources','assignments','packets','observations','anomalies',
+    'reports','receipts','corrections','correction_claims','correction_versions','correction_receipts']
     .map(table => [table, db.prepare('SELECT count(*) AS value FROM '+table).get().value]));
   return { ok: sqlite && references && chain.ok && !findings.length, sqlite, references, chain, findings: findings.slice(0,100), counts };
 }

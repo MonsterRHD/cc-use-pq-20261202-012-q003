@@ -19,11 +19,20 @@ import * as comparison from './reports/comparison.js';
 import * as quality from './reports/quality.js';
 import * as query from './reports/query.js';
 import * as integrity from './persistence/integrity.js';
+import * as corrections from './corrections/service.js';
+import { CORRECTION_KIND, CLAIM_KIND, PULL_KIND } from './corrections/wire.js';
 
 const MUTATE = {
   'add-plot': plots.create, 'close-plot': plots.close, 'add-source': sources.add,
   'rotate-source': sources.rotate, 'retire-source': sources.retire,
   'open-assignment': schedule.open, 'cancel-assignment': schedule.cancel, 'review-anomaly': anomalies.conclude,
+  'open-correction': corrections.open, 'request-correction': corrections.open,
+  'create-correction': corrections.open,
+  'review-correction': corrections.review,
+  'approve-correction': (db, at, raw, journal) =>
+    corrections.review(db, at, { ...raw, decision: raw.decision ?? 'approve' }, journal),
+  'reject-correction': (db, at, raw, journal) =>
+    corrections.review(db, at, { ...raw, decision: 'reject' }, journal),
   'publish-report': publication.create, 'withdraw-report': publication.withdraw,
 };
 const LOOKUP = {
@@ -31,6 +40,8 @@ const LOOKUP = {
   packets: queue.history, anomalies: anomalies.list, observations: query.series,
   quality:quality.dashboard,'quality-overview':quality.overview,preview: coverage.preview, reports: publication.list, report: publication.view,
   receipts:receipts.list,'source-timeline':sourceReview.timeline,'evidence-index':diagnosis.evidenceIndex,'compare-reports':comparison.compare,'report-source':comparison.sourceProof,
+  corrections: corrections.list, 'correction-list': corrections.list,
+  correction: corrections.view, 'correction-view': corrections.view,
 };
 
 export class Center {
@@ -50,9 +61,14 @@ export class Center {
       intake.sweep(db, at, this.journal);
       db.exec('SAVEPOINT receive');
       try {
-        const result=intake.accept(db, at, packet, this.journal);
+        let answer;
+        const kind = packet?.value?.kind;
+        if (kind === CORRECTION_KIND) answer = corrections.receive(db, at, packet, this.journal);
+        else if (kind === CLAIM_KIND) answer = corrections.claim(db, at, packet, this.journal);
+        else if (kind === PULL_KIND) answer = corrections.pull(db, at, packet, this.journal);
+        else answer = intake.accept(db, at, packet, this.journal);
         db.exec('RELEASE receive');
-        return {result};
+        return {result: answer};
       } catch(error) {
         db.exec('ROLLBACK TO receive');
         db.exec('RELEASE receive');

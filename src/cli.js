@@ -6,6 +6,7 @@ import { Center } from './center.js';
 import * as deliveryRecovery from './ingest/recovery.js';
 import { verifyBundle } from './reports/bundle.js';
 import { Outbox } from './ingest/outbox.js';
+import { CorrectionBox } from './ingest/correctionBox.js';
 import { createServer, listen } from './ingest/transport.js';
 
 const HELP = `fieldwatch-ledger
@@ -16,11 +17,22 @@ const HELP = `fieldwatch-ledger
   serve <账本> <签章材料> <本机端口>
   freeze <账本> <签章材料> <备份路径> <清单路径>
   verify-copy <账本> <签章材料> <备份路径> <清单路径>
-  submit <账本> <签章材料> <帧JSON>
+  submit <账本> <签章材料> <帧或更正JSON>
   outbox <目录> <配置JSON> append <读数JSON>
   outbox <目录> <配置JSON> report
   outbox <目录> <配置JSON> send <端口> [数量]
+  outbox <目录> <配置JSON> correction-pull <端口>
+  outbox <目录> <配置JSON> correction-claim <端口> <更正号>
+  outbox <目录> <配置JSON> correction-append <规格JSON>
+  outbox <目录> <配置JSON> correction-send <端口>
+  outbox <目录> <配置JSON> correction-report|correction-audit
+  correction <目录> <配置JSON> pull <端口>
+  correction <目录> <配置JSON> claim <端口> <更正号>
+  correction <目录> <配置JSON> append <更正规格JSON>
+  correction <目录> <配置JSON> send <端口>
+  correction <目录> <配置JSON> report|audit
 需要规范 JSON 文件，可使用 API 或 canonical 函数生成。
+更正办理动作：open-correction、review-correction（别名 approve-correction/reject-correction）、corrections、correction。
 `;
 
 function key(path) {
@@ -45,7 +57,8 @@ async function run(args) {
   }
   if (mode === 'outbox' && rest.length >= 3) {
     const [folder, config, action, ...options] = rest;
-    const outbox = new Outbox(folder, load(config));
+    const outboxConfig = load(config);
+    const outbox = new Outbox(folder, outboxConfig);
     if (action === 'append' && options.length === 1) {
       const input = load(options[0]);
       return outbox.append(input.stamp,input.readings);
@@ -57,7 +70,29 @@ async function run(args) {
     if (action === 'send' && options.length <= 2 && options.length >= 1) {
       return outbox.transmit(Number(options[0]), options[1] === undefined ? 24 : Number(options[1]));
     }
+    // 同一采集发件目录内的更正办理：旧帧就在本目录，更正文件与回执用 corr-* 命名。
+    const corrBox = () => new CorrectionBox(folder, outboxConfig, folder);
+    if (action === 'correction-pull' && options.length === 1) return corrBox().pull(Number(options[0]));
+    if (action === 'correction-claim' && options.length === 2) {
+      return corrBox().claim(Number(options[0]), Number(options[1]));
+    }
+    if (action === 'correction-append' && options.length === 1) return corrBox().append(load(options[0]));
+    if (action === 'correction-send' && options.length === 1) return corrBox().transmit(Number(options[0]));
+    if (action === 'correction-report' && options.length === 0) return corrBox().report();
+    if (action === 'correction-audit' && options.length === 0) return corrBox().audit();
     fail('action','未知发件操作');
+  }
+  if (mode === 'correction' && rest.length >= 3) {
+    const [folder, configPath, action, ...options] = rest;
+    const configuration = load(configPath);
+    const box = new CorrectionBox(folder, configuration, configuration.frameFolder ?? null);
+    if (action === 'pull' && options.length === 1) return box.pull(Number(options[0]));
+    if (action === 'claim' && options.length === 2) return box.claim(Number(options[0]), Number(options[1]));
+    if (action === 'append' && options.length === 1) return box.append(load(options[0]));
+    if (action === 'send' && options.length === 1) return box.transmit(Number(options[0]));
+    if (action === 'report' && options.length === 0) return box.report();
+    if (action === 'audit' && options.length === 0) return box.audit();
+    fail('action','未知更正发件操作');
   }
   if (rest.length < 2) fail('action','缺少账本或签章材料');
   const [path, keyfile, ...options] = rest;
